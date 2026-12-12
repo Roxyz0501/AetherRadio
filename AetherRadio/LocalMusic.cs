@@ -91,7 +91,7 @@ public sealed class LocalVorbisTrack : ILocalTrack, ISampleProvider
         }
         if (playing) Start();
     }
-    private readonly float[] seekScratch = new float[8192];
+    private float[]? seekScratch;
     private void SeekSamples(long target)
     {
         try { reader.SamplePosition = target; return; }
@@ -103,6 +103,7 @@ public sealed class LocalVorbisTrack : ILocalTrack, ISampleProvider
             {
                 try { reader.SamplePosition = Math.Max(0, target - (long)reader.SampleRate * seconds); }
                 catch (InvalidDataException) { continue; }
+                seekScratch ??= new float[8192];
                 while (reader.SamplePosition < target)
                 {
                     var count = (int)Math.Min(seekScratch.Length, (target - reader.SamplePosition) * reader.Channels);

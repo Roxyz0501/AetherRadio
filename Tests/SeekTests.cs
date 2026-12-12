@@ -45,14 +45,14 @@ static class SeekTests
             if (id == 1) { entered.Set(); blocked.Wait(); }
             if (id == 99) return null;
             if (id == 98) throw new InvalidDataException();
-            var track = new FakeAudio(); lock (loaded) loaded.Add(track); return track;
+            var track = new FakeAudio { FailCleanup = id == 1 }; lock (loaded) loaded.Add(track); return track;
         });
         engine.Play(1); check(entered.Wait(5000), "Async load starts independently of frame thread");
         for (ushort id = 2; id <= 50; id++) engine.Play(id);
         check(calls == 1 && engine.IsLoading && !engine.CanSeek, "Rapid selection keeps one active read and one latest request");
         blocked.Set(); Pump(engine);
         check(calls == 2 && engine.Current == 50 && loaded[0].Disposed && loaded[1].Started,
-            "Stale load is disposed; only latest selection starts");
+            "Stale load cleanup failure cannot strand the latest selection");
         check(silent && native.VolumePercent == 0 && engine.DurationSeconds == 100, "Local audio mutes only controlled game BGM and exposes duration");
         engine.Seek(40); check(engine.PositionSeconds == 40, "Seeking updates audio position");
         engine.Seek(double.NaN); check(engine.PositionSeconds == 40, "Nonfinite seek is ignored");
@@ -82,6 +82,25 @@ static class SeekTests
         foreach (var path in new[] { "music/ffxiv/BGM_Town_Rest_01.scd", "music/ffxiv/Orchestrion/BGM_ORCH_907.scd", "music/ffxiv/Orchestrion/BGM_ORCH_908.scd" })
         {
             var file = game.GetFile<ScdFile>(path)!;
+            if (Environment.GetEnvironmentVariable("BGMPLAYER_MEASURE") == "1")
+            {
+                using var warm = LocalMusic.Decode(file)!;
+                var bytes = GC.GetAllocatedBytesForCurrentThread();
+                for (var i = 0; i < 12; i++) LocalMusic.Decode(file)!.Dispose();
+                var perLoad = (GC.GetAllocatedBytesForCurrentThread() - bytes) / 12;
+                var block = new float[4096];
+                warm.Read(block, 0, block.Length);
+                using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+                var allocated = 0L;
+                for (var i = 0; i < 128; i++)
+                {
+                    bytes = GC.GetAllocatedBytesForCurrentThread();
+                    var count = warm.Read(block, 0, block.Length);
+                    allocated += GC.GetAllocatedBytesForCurrentThread() - bytes;
+                    hash.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(block.AsSpan(0, count)));
+                }
+                Console.WriteLine($"MEASURE {path} load={perLoad} B, read={allocated / 128.0:F2} B/block, PCM={Convert.ToHexString(hash.GetHashAndReset())}");
+            }
             using var track = LocalMusic.Decode(file);
             check(track != null && track.Duration > 20, "Installed song decodes in memory: " + path);
             var samples = new float[4096];
@@ -103,11 +122,15 @@ static class SeekTests
         public double Duration => 100;
         public bool Loop { get; set; }
         public int VolumePercent { get; set; }
-        public bool Disposed, Started;
+        public bool Disposed, Started, FailCleanup;
         public void Start() => Started = true;
         public void Seek(double seconds) => Position = seconds;
         public void Validate() { }
-        public void Dispose() => Disposed = true;
+        public void Dispose()
+        {
+            Disposed = true;
+            if (FailCleanup) throw new InvalidOperationException("Injected stale decoder cleanup failure");
+        }
     }
     private sealed class EndPlayback : IBgmPlayback
     {

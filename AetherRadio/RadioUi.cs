@@ -33,19 +33,51 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
     private string rename = "";
     private int revision;
     private (string, uint?, string?, string?, int, Guid?, int, string, bool, int)? cacheKey;
-    private List<Track> visible = [];
+    private readonly List<Track> visible = [];
+    private readonly HashSet<string> matchingGenres = [];
+    private readonly Dictionary<ushort, string> unknownTitles = [];
+    private readonly Dictionary<ushort, string> songLabels = [];
+    private string? libraryLanguage;
+    private string countLabel = "";
+    private int missingTracks;
     private TrackLibrary? trackLibrary;
     private TrackLibrary LibraryIndex => trackLibrary ??= new TrackLibrary(catalog.Tracks.Values);
     private (bool, uint?, string?)? filterKey;
     private string[] filterGenres = [];
     private string[] filterAreas = [];
     private bool selectAllGenres;
+    private string? labelLanguage;
+    private readonly Dictionary<(string Label, string Id), string> labels = [];
+    private readonly Dictionary<uint, string> expansionLabels = [];
+    private readonly Dictionary<string, string> genreLabels = [];
+    private string allExpansionsLabel = "", allGenresLabel = "";
+    private string? repeatHint;
+    private RepeatMode hintMode;
+
+    // Keys are fixed player controls or entries in the loaded catalogue, never user input.
+    private string ControlLabel(string key, string id)
+    {
+        if (!labels.TryGetValue((key, id), out var value))
+            labels.Add((key, id), value = text[key] + "###" + id);
+        return value;
+    }
 
     public bool CatalogReady { get; set; }
     public void Open() { open = true; revealMain = true; }
 
     public void Draw()
     {
+        if (!open && !config.ShowMini) return;
+        if (labelLanguage != text.Language)
+        {
+            labelLanguage = text.Language;
+            labels.Clear();
+            expansionLabels.Clear();
+            genreLabels.Clear();
+            repeatHint = null;
+            allExpansionsLabel = text["All"] + "###expansion-";
+            allGenresLabel = text["All"] + "###genre-";
+        }
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 9);
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 7);
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 10);
@@ -134,9 +166,9 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
         if (ImGui.BeginChild("nav", new Vector2(Math.Min(230, Math.Max(185, ImGui.GetWindowWidth() * 0.24f)), height), true))
         {
             ImGui.TextColored(Muted, text["Library"]);
-            Nav(text["AllTracks"], 0);
-            Nav(text["Favorites"], 1);
-            Nav(text["Recent"], 3);
+            Nav(ControlLabel("AllTracks", "nav-0"), 0);
+            Nav(ControlLabel("Favorites", "nav-1"), 1);
+            Nav(ControlLabel("Recent", "nav-3"), 3);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(text["RecentHelp"]);
             ImGui.Separator();
             ImGui.TextColored(Muted, text["Playlists"]);
@@ -150,7 +182,7 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
             ImGui.SetNextItemWidth(-1);
             TextInput("##newlist", ref newList, 64);
             ImGui.BeginDisabled(string.IsNullOrWhiteSpace(newList));
-            if (ImGui.Button(text.Label("Create"), new Vector2(-1, 0)))
+            if (ImGui.Button(ControlLabel("Create", "Create"), new Vector2(-1, 0)))
             {
                 var list = new Playlist { Name = newList.Trim() };
                 config.Playlists.Add(list); library = 2; playlist = list.Id; rename = list.Name; newList = ""; Changed();
@@ -161,14 +193,15 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
         if (ImGui.BeginChild("tracks", new Vector2(0, height), true))
         {
 
-            var list = config.Playlists.FirstOrDefault(x => x.Id == playlist);
+            var list = library == 2 ? config.Playlists.FirstOrDefault(x => x.Id == playlist) : null;
             if (library == 2 && list != null) DrawListEditor(list);
             RefreshVisible(list);
-            ImGui.TextColored(Muted, text.Format("TrackCount", visible.Count));
+            if (library == 2 && missingTracks > 0) ImGui.TextWrapped(text.Format("MissingTracks", missingTracks));
+            ImGui.TextColored(Muted, countLabel);
             ImGui.SameLine(); ImGui.BeginDisabled(visible.Count == 0 || !player.Available);
-            if (ImGui.SmallButton(text.Label("PlayList"))) player.Start(visible[0], visible.Select(t => t.Id));
+            if (ImGui.SmallButton(ControlLabel("PlayList", "PlayList"))) player.Start(visible[0], visible.Select(t => t.Id));
             ImGui.SameLine();
-            if (ImGui.SmallButton(text.Label("Shuffle")))
+            if (ImGui.SmallButton(ControlLabel("Shuffle", "Shuffle")))
             {
                 config.Shuffle = true; player.Queue.Shuffle = true; Changed();
                 player.Start(visible[Random.Shared.Next(visible.Count)], visible.Select(t => t.Id));
@@ -189,23 +222,34 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
 
     private void Nav(string label, int mode)
     {
-        if (ImGui.Selectable($"{label}###nav-{mode}", library == mode)) { library = mode; resetScroll = true; }
+        if (ImGui.Selectable(label, library == mode)) { library = mode; resetScroll = true; }
     }
     private void DrawFilters()
     {
         var includeReused = config.ShowReusedTracks || library != 0;
         if (ImGui.BeginTabBar("expansions", ImGuiTabBarFlags.FittingPolicyScroll))
         {
-            ExpansionTab(text["All"], null);
+            ExpansionTab(allExpansionsLabel, null);
             foreach (var item in LibraryIndex.Expansions)
-                ExpansionTab(text.Expansion(item), item.ExpansionId);
+            {
+                if (!expansionLabels.TryGetValue(item.ExpansionId, out var label))
+                    expansionLabels.Add(item.ExpansionId, label = $"{text.Expansion(item)}###expansion-{item.ExpansionId}");
+                ExpansionTab(label, item.ExpansionId);
+            }
             ImGui.EndTabBar();
         }
         RefreshFilterOptions(includeReused);
         if (ImGui.BeginTabBar("genres", ImGuiTabBarFlags.FittingPolicyScroll))
         {
-            GenreTab(text["All"], null);
-            foreach (var name in filterGenres) GenreTab(text.Genre(name), name);
+            ImGui.PushID(expansion?.ToString() ?? "all");
+            GenreTab(allGenresLabel, null);
+            foreach (var name in filterGenres)
+            {
+                if (!genreLabels.TryGetValue(name, out var label))
+                    genreLabels.Add(name, label = $"{text.Genre(name)}###genre-{name}");
+                GenreTab(label, name);
+            }
+            ImGui.PopID();
             ImGui.EndTabBar();
         }
         selectAllGenres = false;
@@ -230,20 +274,17 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
     }
     private void ExpansionTab(string label, uint? id)
     {
-        if (!ImGui.BeginTabItem($"{label}###expansion-{id}")) return;
+        if (!ImGui.BeginTabItem(label)) return;
         if (expansion != id) { expansion = id; genre = null; area = null; resetScroll = true; }
         ImGui.EndTabItem();
     }
     private void GenreTab(string label, string? value)
     {
-        // Separate tab state for each expansion avoids retaining a hidden genre.
-        ImGui.PushID(expansion?.ToString() ?? "all");
-        if (ImGui.BeginTabItem($"{label}###genre-{value}", selectAllGenres && value == null ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None))
+        if (ImGui.BeginTabItem(label, selectAllGenres && value == null ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None))
         {
             if (genre != value) { genre = value; area = null; resetScroll = true; }
             ImGui.EndTabItem();
         }
-        ImGui.PopID();
     }
     private static int GenreOrder(string name) => name switch
     {
@@ -262,16 +303,63 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
     {
         var key = (search, expansion, genre, area, library, playlist, revision, text.Language, config.ShowReusedTracks, library == 3 ? player.RecentRevision : 0);
         if (cacheKey == key) return;
-        cacheKey = key;
-        IEnumerable<Track> source = library switch
+        EnsureTitleLanguage();
+        var query = search.Trim();
+        var index = LibraryIndex;
+        matchingGenres.Clear();
+        if (query.Length != 0)
+            foreach (var category in index.Categories)
+                if (text.Genre(category).Contains(query, StringComparison.OrdinalIgnoreCase))
+                    matchingGenres.Add(category);
+
+        // PlaybackQueue.Start snapshots IDs, so later searches can reuse the row buffer.
+        visible.Clear();
+        missingTracks = 0;
+        if (library is 2 or 3)
         {
-            1 => LibraryIndex.Tracks.Where(t => config.Favorites.Contains(t.Id)),
-            2 => (list?.Tracks ?? []).Where(catalog.Tracks.ContainsKey).Select(id => catalog.Tracks[id]),
-            3 => player.Recent.Where(catalog.Tracks.ContainsKey).Select(id => catalog.Tracks[id]),
-            _ => LibraryIndex.Tracks,
-        };
-        visible = source.Where(t => (string.IsNullOrWhiteSpace(search) || (t.SearchText.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) || text.Title(t).Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) || t.Locations.Any(l => text.Genre(l.Category).Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)))) &&
-            LibraryIndex.Matches(t, expansion, genre, area, config.ShowReusedTracks || library != 0)).ToList();
+            IReadOnlyList<ushort>? ids = library == 3 ? player.Recent : list?.Tracks;
+            for (var i = 0; ids != null && i < ids.Count; i++)
+            {
+                if (catalog.Tracks.TryGetValue(ids[i], out var track)) Include(track);
+                else missingTracks++;
+            }
+        }
+        else
+        {
+            foreach (var track in index.Tracks)
+                if (library != 1 || config.Favorites.Contains(track.Id)) Include(track);
+        }
+        countLabel = text.Format("TrackCount", visible.Count);
+        cacheKey = key;
+
+        void Include(Track track)
+        {
+            if (!index.Matches(track, expansion, genre, area, config.ShowReusedTracks || library != 0)) return;
+            if (query.Length == 0 || index.ContainsText(track, query)
+                || !track.HasKnownTitle && LibraryTitle(track).Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                visible.Add(track);
+                return;
+            }
+            if (matchingGenres.Count == 0) return;
+            foreach (var location in track.Locations)
+                if (matchingGenres.Contains(location.Category)) { visible.Add(track); break; }
+        }
+    }
+    private void EnsureTitleLanguage()
+    {
+        if (libraryLanguage == text.Language) return;
+        libraryLanguage = text.Language;
+        unknownTitles.Clear();
+        songLabels.Clear();
+    }
+    private string LibraryTitle(Track track)
+    {
+        if (track.HasKnownTitle) return track.Title;
+        EnsureTitleLanguage(); // The mini player can remain open while the library is closed.
+        if (!unknownTitles.TryGetValue(track.Id, out var title))
+            unknownTitles.Add(track.Id, title = text.Title(track));
+        return title;
     }
     private void DrawTrack(Track track, Playlist? list)
     {
@@ -295,36 +383,45 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
         }
         ImGui.SameLine();
         ImGui.BeginDisabled(!player.Available);
-        if (ImGui.Selectable($"{text.Title(track)}###play", player.IsPlaying && player.Current?.Id == track.Id, ImGuiSelectableFlags.None, new Vector2(Math.Max(60, ImGui.GetContentRegionAvail().X - (library == 2 ? 112 : 5)), 0)))
+        if (!songLabels.TryGetValue(track.Id, out var songLabel))
+            songLabels.Add(track.Id, songLabel = LibraryTitle(track) + "###play");
+        if (ImGui.Selectable(songLabel, player.IsPlaying && player.Current?.Id == track.Id, ImGuiSelectableFlags.None, new Vector2(Math.Max(60, ImGui.GetContentRegionAvail().X - (library == 2 ? 112 : 5)), 0)))
             player.Start(track, visible.Select(t => t.Id));
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered())
         {
-            ImGui.BeginTooltip(); ImGui.TextUnformatted(text.Title(track)); ImGui.TextUnformatted(track.OrchestrionId is { } songId ? text.Format("OrchestrionId", songId) : $"BGM ID: {track.Id}");
+            ImGui.BeginTooltip(); ImGui.TextUnformatted(LibraryTitle(track)); ImGui.TextUnformatted(track.OrchestrionId is { } songId ? text.Format("OrchestrionId", songId) : $"BGM ID: {track.Id}");
             foreach (var l in track.Locations) ImGui.TextUnformatted($"{text.Expansion(l)} / {text.Genre(l.Category)} / {text.Area(l)}{(l.Inferred ? text["Inferred"] : "")}");
             ImGui.TextColored(Muted, track.Path); ImGui.EndTooltip();
         }
         if (library == 2 && list != null)
         {
-            var index = list.Tracks.IndexOf(track.Id);
             ImGui.SameLine();
-            if (ImGui.SmallButton("↑") && index > 0) { (list.Tracks[index - 1], list.Tracks[index]) = (list.Tracks[index], list.Tracks[index - 1]); Changed(); }
+            if (ImGui.SmallButton("↑")) MoveTrack(list, track.Id, -1);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(text["MoveUp"]);
             ImGui.SameLine();
-            if (ImGui.SmallButton("↓") && index < list.Tracks.Count - 1) { (list.Tracks[index + 1], list.Tracks[index]) = (list.Tracks[index], list.Tracks[index + 1]); Changed(); }
+            if (ImGui.SmallButton("↓")) MoveTrack(list, track.Id, 1);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(text["MoveDown"]);
             ImGui.SameLine(); if (ImGui.SmallButton("×")) { list.Tracks.Remove(track.Id); Changed(); }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(text["RemoveTrack"]);
         }
         ImGui.PopID();
     }
+    private void MoveTrack(Playlist list, ushort id, int direction)
+    {
+        var index = list.Tracks.IndexOf(id);
+        var target = index + direction;
+        if (index < 0 || target < 0 || target >= list.Tracks.Count) return;
+        (list.Tracks[target], list.Tracks[index]) = (list.Tracks[index], list.Tracks[target]);
+        Changed();
+    }
     private void DrawListEditor(Playlist list)
     {
         ImGui.SetNextItemWidth(-1); TextInput("##rename", ref rename, 64);
         ImGui.BeginDisabled(string.IsNullOrWhiteSpace(rename));
-        if (ImGui.SmallButton(text.Label("Rename"))) { list.Name = rename.Trim(); Changed(); }
+        if (ImGui.SmallButton(ControlLabel("Rename", "Rename"))) { list.Name = rename.Trim(); Changed(); }
         ImGui.EndDisabled(); ImGui.SameLine();
-        if (ImGui.SmallButton(text.Label("DeleteList"))) ImGui.OpenPopup("delete-list");
+        if (ImGui.SmallButton(ControlLabel("DeleteList", "DeleteList"))) ImGui.OpenPopup("delete-list");
         if (ImGui.BeginPopup("delete-list"))
         {
             ImGui.TextWrapped(text.Format("DeletePrompt", list.Name));
@@ -332,8 +429,6 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
             ImGui.SameLine(); if (ImGui.Button(text.Label("Cancel"))) ImGui.CloseCurrentPopup();
             ImGui.EndPopup();
         }
-        var missing = list.Tracks.Count(id => !catalog.Tracks.ContainsKey(id));
-        if (missing > 0) ImGui.TextWrapped(text.Format("MissingTracks", missing));
     }
 
     private void DrawMini()
@@ -371,9 +466,9 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
                 }
             }
             ImGui.SameLine();
-            if (ImGui.SmallButton((config.PinMini ? text["Unpin"] : text["Pin"]) + "###mini-pin")) { config.PinMini = !config.PinMini; Changed(); }
+            if (ImGui.SmallButton(ControlLabel(config.PinMini ? "Unpin" : "Pin", "mini-pin"))) { config.PinMini = !config.PinMini; Changed(); }
             ImGui.SameLine();
-            if (ImGui.SmallButton(text.Label("Open"))) Open();
+            if (ImGui.SmallButton(ControlLabel("Open", "Open"))) Open();
             ImGui.SameLine();
             if (ImGui.SmallButton("×")) { config.ShowMini = false; Changed(); }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(text["HideMini"]);
@@ -392,7 +487,7 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
         draw.AddCircleFilled(origin + new Vector2(24), 1.5f, tile);
         ImGui.Dummy(new Vector2(48)); ImGui.SameLine();
         ImGui.BeginGroup();
-        var title = player.Current is { } current ? text.Title(current) : text["ChooseTrack"];
+        var title = player.Current is { } current ? LibraryTitle(current) : text["ChooseTrack"];
         if (ImGui.BeginChild("mini-title", new Vector2(ImGui.GetContentRegionAvail().X, 24), false, ImGuiWindowFlags.NoScrollbar)) ImGui.TextUnformatted(title);
         ImGui.EndChild();
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(title);
@@ -413,7 +508,7 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
         ImGui.TextColored(Muted, player.Error != null ? text["CheckStatus"] : !player.IsPlaying ? text["Stopped"] : config.Repeat == RepeatMode.One ? text["RepeatOne"] : config.AutoAdvance ? text.Format("NextIn", Math.Max(0, player.AdvanceSeconds - (int)player.Elapsed)) : config.LockBgm ? text["BgmLocked"] : text["Playing"]);
         ImGui.PopTextWrapPos();
         ImGui.BeginDisabled(!player.IsPlaying);
-        if (ImGui.Button(text["RestoreBgm"] + "###mini-restore", new Vector2(Math.Max(100, ImGui.GetContentRegionAvail().X - 32), 0))) player.Stop();
+        if (ImGui.Button(ControlLabel("RestoreBgm", "mini-restore"), new Vector2(Math.Max(100, ImGui.GetContentRegionAvail().X - 32), 0))) player.Stop();
         ImGui.EndDisabled();
         ImGui.SameLine();
         ImGui.BeginDisabled(player.Current == null);
@@ -426,8 +521,13 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
     }
     private void DrawRepeatButton()
     {
-        var label = config.Repeat switch { RepeatMode.One => text["RepeatOne"], RepeatMode.All => text["RepeatAll"], _ => text["RepeatOff"] };
-        if (TransportButton("repeat", text.Format("RepeatHint", label), config.Repeat != RepeatMode.Off, config.Repeat == RepeatMode.One))
+        if (repeatHint == null || hintMode != config.Repeat)
+        {
+            hintMode = config.Repeat;
+            var label = hintMode switch { RepeatMode.One => text["RepeatOne"], RepeatMode.All => text["RepeatAll"], _ => text["RepeatOff"] };
+            repeatHint = text.Format("RepeatHint", label);
+        }
+        if (TransportButton("repeat", repeatHint, config.Repeat != RepeatMode.Off, config.Repeat == RepeatMode.One))
         {
             config.Repeat = config.Repeat switch { RepeatMode.All => RepeatMode.One, RepeatMode.One => RepeatMode.Off, _ => RepeatMode.All };
             player.Queue.Repeat = config.Repeat;
@@ -438,7 +538,11 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
     {
         ImGui.PushStyleColor(ImGuiCol.Button, accent ? Accent : new Vector4(0, 0, 0, 0));
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, accent ? new Vector4(0.72f, 0.86f, 1, 1) : new Vector4(0.19f, 0.25f, 0.28f, 1));
-        var clicked = ImGui.Button("##" + icon, new Vector2(34));
+        var clicked = ImGui.Button(icon switch
+        {
+            "play" => "##play", "stop" => "##stop", "previous" => "##previous", "next" => "##next",
+            "repeat" => "##repeat", "shuffle" => "##shuffle", "mini" => "##mini", _ => "##" + icon,
+        }, new Vector2(34));
         ImGui.PopStyleColor(2);
         var c = (ImGui.GetItemRectMin() + ImGui.GetItemRectMax()) / 2;
         var color = ImGui.ColorConvertFloat4ToU32((accent ? new Vector4(0.06f, 0.09f, 0.11f, 1) : new Vector4(0.8f, 0.85f, 0.86f, 1)) with { W = ImGui.GetStyle().Alpha });
@@ -485,7 +589,7 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
     private void NowPlaying()
     {
         ImGui.TextColored(Muted, player.IsPlaying ? text["Playing"] : text["Stopped"]);
-        var title = player.Current is { } current ? text.Title(current) : text["NoSelection"];
+        var title = player.Current is { } current ? LibraryTitle(current) : text["NoSelection"];
         // A clipped single-line title keeps long localized names inside the mini player.
         if (ImGui.BeginChild("title", new Vector2(0, ImGui.GetTextLineHeight() + 2), false, ImGuiWindowFlags.NoScrollbar)) ImGui.TextUnformatted(title);
         ImGui.EndChild();
@@ -503,12 +607,19 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
         if (TransportButton("mini", config.ShowMini ? text["HideMini"] : text["ShowMini"], config.ShowMini))
         { config.ShowMini = !config.ShowMini; Changed(); }
         ImGui.SameLine();
-        DrawVolume(text.Label("Volume"), 220);
+        DrawVolume(ControlLabel("Volume", "Volume"), 220);
         DrawSeekBar("main-seek");
         if (player.Error != null) ImGui.TextWrapped(player.Error);
     }
 
     private readonly Dictionary<string, (int Revision, float Value, bool Active, bool Cancelled)> seekDrafts = [];
+    private (int Elapsed, int Duration, string? Label) seekTime;
+    private string SeekTimeLabel(float elapsed, float duration)
+    {
+        if (seekTime.Label == null || seekTime.Elapsed != (int)elapsed || seekTime.Duration != (int)duration)
+            seekTime = ((int)elapsed, (int)duration, $"{ClockText(elapsed)} / {ClockText(duration)}");
+        return seekTime.Label;
+    }
     private static string ClockText(double seconds) => TimeSpan.FromSeconds(Math.Max(0, seconds)).ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"m\:ss");
     private void DrawSeekBar(string id)
     {
@@ -519,10 +630,10 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
         var enabled = player.CanSeek && duration > 0;
         var cancelled = (draft.Cancelled || draft.Active && !sameTrack) && ImGui.IsMouseDown(ImGuiMouseButton.Left);
         if (!enabled) value = 0;
-        var label = enabled ? $"{ClockText(value)} / {ClockText(duration)}" : text[player.IsLoading ? "AudioLoading" : "SeekUnavailable"];
+        var label = enabled ? SeekTimeLabel(value, duration) : text[player.IsLoading ? "AudioLoading" : "SeekUnavailable"];
         ImGui.BeginDisabled(!enabled || cancelled);
         ImGui.SetNextItemWidth(-1);
-        ImGui.SliderFloat("##" + id, ref value, 0, Math.Max(1, duration), label, ImGuiSliderFlags.NoInput);
+        ImGui.SliderFloat(id == "mini-seek" ? "##mini-seek" : "##main-seek", ref value, 0, Math.Max(1, duration), label, ImGuiSliderFlags.NoInput);
         var active = ImGui.IsItemActive();
         if (enabled && sameTrack && !cancelled && !draft.Cancelled && ImGui.IsItemDeactivatedAfterEdit()) player.Seek(value);
         seekDrafts[id] = (player.PlaybackRevision, value, active, cancelled);

@@ -67,6 +67,12 @@ unsafe partial class Program
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var search = typeof(RadioUi).GetField("search", flags)!;
         var newList = typeof(RadioUi).GetField("newList", flags)!;
+        if (args.Contains("--measure"))
+        {
+            MeasureLibrary(ui, player, engine, config, catalog, Frame, search);
+            Check((data.SheetReads, data.FileChecks) == initialReads && saves == 0, "Measurement made no catalogue reads or setting changes");
+            ImGui.DestroyContext(); player.Dispose(); return;
+        }
         var standard = typeof(RadioUi).Assembly.GetType("Roxyz0501.Dalamud.CommonUi.StandardPluginTabs", true)!;
         var standardLanguages = (IReadOnlyList<(string Code, string SelfName)>)standard.GetProperty("Languages")!.GetValue(null)!;
         Check(standardLanguages.Select(l => l.Code).SequenceEqual(Languages.Codes) && standardLanguages.Select(l => l.SelfName).SequenceEqual(Languages.Names), "Canonical language order and native names match stored configuration codes");
@@ -192,6 +198,38 @@ unsafe partial class Program
         config.Favorites.Remove(selected.Id); config.ShowReusedTracks = true; exp.SetValue(ui, null); mode.SetValue(ui, 0);
         Check((data.SheetReads, data.FileChecks) == initialReads && saves == unchangedSaves, "History updates and duplicate filtering cause zero catalogue reads or change notifications");
         Check(initialReads.SheetReads <= 12, "Initial sheet requests stay within the catalogue read budget");
+        // Compare against the catalogue itself, including title translations, across cache switches.
+        var unknown = catalog.Tracks.Values.First(t => !t.HasKnownTitle);
+        var localized = new Localization(() => config.Language);
+        foreach (var code in new[] { "en", "ja", "de", "en" })
+        {
+            config.Language = code;
+            foreach (var query in new[] { localized.Title(unknown), localized.Genre("フィールド"), " bGm_ ", "水車", "907" })
+            {
+                search.SetValue(ui, query);
+                refresh.Invoke(ui, [null]);
+                var expectedIds = catalog.Tracks.Values.Where(t =>
+                    t.SearchText.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    localized.Title(t).Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    t.Locations.Any(l => localized.Genre(l.Category).Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    .OrderBy(t => t.Title).ThenBy(t => t.Id).Select(t => t.Id);
+                Check(((List<Track>)visibleField.GetValue(ui)!).Select(t => t.Id).SequenceEqual(expectedIds),
+                    $"Cached search preserves localized results and ordering: {code} {query}");
+            }
+        }
+        config.Language = "ja";
+        var sampleList = new Playlist { Tracks = [selected.Id, 0, unknown.Id] };
+        var listId = typeof(RadioUi).GetField("playlist", flags)!;
+        listId.SetValue(ui, sampleList.Id); mode.SetValue(ui, 2);
+        search.SetValue(ui, ""); refresh.Invoke(ui, [sampleList]);
+        var rows = (List<Track>)visibleField.GetValue(ui)!;
+        Check(rows.Select(t => t.Id).SequenceEqual(new[] { selected.Id, unknown.Id }), "Playlist keeps its own order and skips missing IDs");
+        player.Start(selected, rows.Select(t => t.Id));
+        search.SetValue(ui, "no-match-123456789"); refresh.Invoke(ui, [sampleList]);
+        player.Next();
+        Check(player.Current == unknown, "Changing search does not rewrite the active playback queue");
+        listId.SetValue(ui, null); mode.SetValue(ui, 0);
+        Check((data.SheetReads, data.FileChecks) == initialReads && saves == unchangedSaves, "Search, playlist views and queue changes require no reads or saves");
         search.SetValue(ui, "闘う者たち"); exp.SetValue(ui, uint.MaxValue); refresh.Invoke(ui, [null]);
         var foundSupplement = ((List<Track>)visibleField.GetValue(ui)!).Single(t => t.Title == "闘う者達");
         Check(foundSupplement.OrchestrionId == 857, "Supplementary song is searchable by hiragana under Other");

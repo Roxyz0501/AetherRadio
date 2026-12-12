@@ -64,16 +64,26 @@ public sealed class SeekablePlayback(IBgmPlayback native, Action<bool> silentOve
                 if (!disposed && generation == request.Generation)
                 { ready = (request.Generation, result, error); result = null; }
             }
-            result?.Dispose();
+            // A failed stale decoder must not strand the latest selection behind a faulted worker.
+            try { result?.Dispose(); }
+            catch (Exception e)
+            {
+                System.Diagnostics.Trace.TraceError("BGMPlayer discarded audio cleanup failed: {0}", e);
+            }
         }
     }
     public void ValidateOwner()
     {
         if (disposed || Current == null) return;
-        (long Generation, ILocalTrack? Track, Exception? Error)? completed;
-        lock (gate) { completed = ready; ready = null; }
-        if (completed is { } item)
+        if (loading)
         {
+            (long Generation, ILocalTrack? Track, Exception? Error) item;
+            lock (gate)
+            {
+                if (ready == null) return;
+                item = ready.Value;
+                ready = null;
+            }
             if (item.Generation != generation) { item.Track?.Dispose(); return; }
             loading = false;
             if (item.Error != null) throw new PlaybackException("AudioLoadFailed", item.Error);
@@ -88,7 +98,6 @@ public sealed class SeekablePlayback(IBgmPlayback native, Action<bool> silentOve
                 audio.Start();
             }
         }
-        if (loading) return;
         native.Locked = Locked;
         native.VolumePercent = audio != null ? 0 : VolumePercent;
         native.ValidateOwner();

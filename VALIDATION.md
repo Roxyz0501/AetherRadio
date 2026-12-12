@@ -1,5 +1,27 @@
 # Validation — 2026-10-12
 
+## 1.2.2.0 — library and playback overhead (2026-12-12)
+
+Compared the verified 1.2.1.0 release DLL to 1.2.2.0 with the same Release Tests.Ui harness, .NET 10.0.12 x64, tiered compilation disabled, Japanese installed catalogue (2,179 tracks), isolated 1440×900 ImGui. Run Tests.Ui with the sqpack and output directories followed by --measure. For a two-version comparison compile the harness against the older DLL. Run order old/new/new/old/old/new. Numbers below are medians of three process medians, each using five batches after 32 warmup operations. Each frame batch contained 512 frames (2,048 hidden). The known-title mock playback cursor advanced by 1/60 s per frame. Library and playlist measurements include the mini player. Search batches used 64 refreshes rotating eight queries including whitespace, localized genre, ID, mixed content, misses and clearing. Time uses Stopwatch and allocations use GC.GetAllocatedBytesForCurrentThread. These are managed UI allocations and elapsed times, not game FPS, native memory or device latency.
+
+| Scenario | Old µs | New µs | Old bytes/op | New bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Search, warm | 1348.73 | 514.02 | 855320 | 94 |
+| Library stopped | 80.43 | 84.68 | 1496 | 56 |
+| Library playing | 76.71 | 83.84 | 1720 | 58 |
+| Full playlist playing | 85.51 | 82.39 | 1896 | 122 |
+| Mini playing | 15.25 | 15.02 | 616 | 2 |
+| Mini stopped | 15.14 | 14.89 | 504 | 0 |
+| Both hidden | 1.42 | 1.16 | 0 | 0 |
+
+The main library frame median rose by 4–7 µs in this comparison. Runs varied (playing old 64.62–91.01 µs, new 62.25–105.74 µs). No main-frame speedup is claimed. The first full search allocated 888,576 → 985,536 bytes. The new managed heap delta after forced collection was approximately +624,752 bytes, versus -16,456 bytes previously. This trades bounded retained strings for lower repeated allocation. Index entries are lazy, limited to one per catalogue track, and expire with the library. Localized titles and labels are limited to one language and invalidated on language change. No per-query history. All eight result ID sequences had matching counts and order hashes.
+
+Audio comparison with BGMPLAYER_MEASURE=1 in Tests, same runtime, one warm load then 12 Decode/Dispose repetitions per already-read SCD. Managed bytes per load went from 7,998,424 to 7,966,148 (rest area), 2,635,104 to 2,602,312 (Orchestrion 907), and 6,771,176 to 6,738,402 (908). The 8,192-float buffer is now allocated only on seek fallback. PCM SHA-256 for 128 blocks of 4,096 floats after one warm block was identical for each pair. Decoder allocations per block were unchanged at 21,352 / 23,200 / 22,869 bytes respectively. Audio format, gain, output buffers and sample loop logic unchanged. Stale decoder cleanup failure was injected during rapid track changes. The next selection started and logout joined the worker.
+
+Clean locked Release with 0 warnings/errors. 267 managed checks, 307 including installed data, 120 isolated UI checks including all seven languages, localized search changes, playlist order and queue independence. Initial catalogue requests 11 sheets and 2,181 existence checks, measured 0 further requests or dirty notifications for repeated reads, search or navigation. No new external transfers. Synthetic UI settings had three commits including initial fixture, 1,348 logical bytes. No production data touched. Real game audio, native hooks, device latency, game FPS and font atlas were not tested.
+
+Shared templates, both CommonUi copies, locale files, persistence and lifecycle files, embedded tab calls and the language/settings/support section remained byte-identical. Before/after SHA-256 of the 22-entry verification manifest: 3763035b99f9a590ba55d6bc871809aded13097826f2afe211051b8e317b8355. Both common files also match their canonical originals byte for byte.
+
 ## 1.2.0.0 seekable playback (2026-10-28)
 
 - Main/mini bars show the decoder sample cursor and actual duration; the cursor can lead audible output by the bounded 100 ms output buffer. Mouse release commits one seek. Track restart during drag cancels the old target. No seek positions are persisted.

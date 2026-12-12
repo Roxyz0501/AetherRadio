@@ -66,14 +66,21 @@ public sealed unsafe class BgmPlayback : IBgmPlayback
             if (!IsReady(system) || SoundManager.Instance() == null)
                 throw new PlaybackException("EngineNotReady");
             if (!catalog.Tracks.TryGetValue(id, out var track)) throw new PlaybackException("TrackUnavailable");
-            var activeIds = new HashSet<ushort>();
-            for (var i = 0; i < system->NumScenes; i++)
+            PlaybackRoute nextRoute;
+            if (SilentOverride) nextRoute = new PlaybackRoute(1);
+            else if (track.OrchestrionId == null) nextRoute = new PlaybackRoute(track.Id);
+            else
             {
-                var scene = system->Scenes[i];
-                activeIds.Add(scene.BgmId); activeIds.Add(scene.PlayingBgmId); activeIds.Add(scene.PreviousBgmId);
+                // Only a native supplementary song needs a free carrier.
+                var activeIds = new HashSet<ushort>();
+                for (var i = 0; i < system->NumScenes; i++)
+                {
+                    var scene = system->Scenes[i];
+                    activeIds.Add(scene.BgmId); activeIds.Add(scene.PlayingBgmId); activeIds.Add(scene.PreviousBgmId);
+                }
+                foreach (var request in pending.Values) activeIds.Add(request.Id);
+                nextRoute = (router ??= new PlaybackRouter(catalog.Tracks.Values)).Resolve(track, system->Scenes[0].BgmId, activeIds);
             }
-            foreach (var request in pending.Values) activeIds.Add(request.Id);
-            var nextRoute = SilentOverride ? new PlaybackRoute(1, null, null) : (router ??= new PlaybackRouter(catalog.Tracks.Values)).Resolve(track, system->Scenes[0].BgmId, activeIds);
             if (nextRoute.ReplacementPath != null && pathHook == null) throw new PlaybackException("ApiUnavailable");
             if (Current != null && owner != (nint)system) Release(ReleaseMode.Discard);
             if (Current == null)
