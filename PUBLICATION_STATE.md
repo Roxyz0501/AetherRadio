@@ -1,10 +1,19 @@
 # BGMPlayer publication state
 
-Updated: 2026-10-28 (JST).
+Updated: 2026-12-12 (JST).
 Classification: new standalone plugin, explicitly selected by the user.
 Author: Roxyz0501.
 
 
+
+## 2026-12-12 — BGMPlayer 1.2.2.0
+
+- Release https://github.com/Roxyz0501/AetherRadio/releases/tag/v1.2.2.0 (public prerelease, draft=false).
+- ZIP https://github.com/Roxyz0501/AetherRadio/releases/download/v1.2.2.0/AetherRadio-1.2.2.0.zip (1,559,325 bytes, 15 files). Source and tag 996781baf01420ff58c4e22b3898c746601952df. SHA-256 8425FCE4689811A12A6C308940579DEBFD6D7AD25EAE9E1F4F53006BEA8AB232. GitHub digest and anonymous download matched. Repository, icon (image/png) and ZIP HTTP 200. Manifest version, metadata, licenses and archive checked.
+- Search reuses catalogue text and results. Playlist rendering skips unchanged counts and redundant position scans. The player reuses labels and delays scratch allocation until a fallback seek. Stale audio disposal failure no longer strands a pending song. Audio format, volume, loop and buffer settings unchanged.
+- 2,179 tracks, Release x64, isolated Japanese ImGui, 3 processes per version. Warm search 1348.73 → 514.02 µs and 855,320 → 94 B/op. First search retained approximately 625 KB. Playing library 1,720 → 58 B/frame, mini 616 → 2. Main frame timing varied and median increased by 7.13 µs. Three offline PCM comparisons matched. Full conditions and limitations in VALIDATION.md. No live game, device output or FPS verification.
+- Clean build, 267 managed / 307 with installed data and 120 UI checks passed. Protected file/section hashes unchanged, including common tab implementations, lifecycle and persistence. No production settings or installed DLL changes.
+- Shared index fb270c598f3ab5e8dbc4aa0d6dfff96e15a8d277 verified with all 18 other entries unchanged. GitHub main, anonymous commit-pinned and refs/heads/main indexes all point to the verified 1.2.2.0 ZIP. The shorter raw main URL initially served a cached 1.2.1.0 entry.
 
 ## 2026-11-23 — BGMPlayer 1.2.1.0
 
