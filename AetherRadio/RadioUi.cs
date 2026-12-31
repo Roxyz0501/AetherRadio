@@ -14,9 +14,20 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
     public Action? LanguageChanged { get; set; }
     public Func<bool>? FontFailed { get; set; }
     private bool revealSettings;
+    private StandardPluginCommands commandsTab = new();
+    private Action? drawCommandsTab;
     private Action? drawSettingsTab;
     private Action? drawLanguageTab;
     private Action? drawSupportTab;
+    public void BindCommands(PluginCommands commands)
+    {
+        commandsTab = commands.CreateReference();
+        LanguageChanged = commands.RefreshLanguage;
+    }
+
+    public string CommandFontText(string code) => commandsTab.GetFontText(code);
+    private void DrawCommands() => commandsTab.Draw(text.Language);
+
     public void OpenSettings() { Open(); revealSettings = true; }
     private static readonly Vector4 Accent = new(0.60f, 0.81f, 1f, 1);
     private static readonly Vector4 Muted = new(0.64f, 0.69f, 0.71f, 1);
@@ -144,7 +155,8 @@ public sealed class RadioUi(Configuration config, Catalog catalog, Player player
                     text["Settings"], "Settings", drawSettingsTab ??= DrawSettings,
                     text["LanguageSettings"], drawLanguageTab ??= DrawLanguageSettings,
                     text["Support"], drawSupportTab ??= DrawSupport,
-                    infoLabel: StandardPluginInfo.Title(text.Language), drawInfo: null);
+                    infoLabel: StandardPluginInfo.Title(text.Language), drawInfo: null,
+                    commandsLabel: StandardPluginCommands.Title(text.Language), drawCommands: drawCommandsTab ??= DrawCommands);
                 ImGui.EndTabBar();
             }
         }

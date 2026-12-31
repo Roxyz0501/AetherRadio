@@ -1,6 +1,7 @@
 using Dalamud.Game.Command;
 using Dalamud.Plugin.Services;
 using AetherRadio.Core;
+using Roxyz0501.Dalamud.CommonUi;
 
 namespace AetherRadio;
 
@@ -8,6 +9,7 @@ public sealed class PluginCommands : IDisposable
 {
     public const string Main = "/bgmplayer";
     public const string Legacy = "/aetherradio";
+    private const string Stop = "stop";
     private readonly ICommandManager commands;
     private readonly Action open;
     private readonly Action stop;
@@ -29,9 +31,26 @@ public sealed class PluginCommands : IDisposable
 
     public void RefreshLanguage() => mainInfo.HelpMessage = text["CommandHelp"];
 
+    internal StandardPluginCommands CreateReference()
+    {
+        static InfoText Description(string key) => new(
+            Localization.Get("en", key), Localization.Get("ja", key), Localization.Get("de", key),
+            Localization.Get("fr", key), Localization.Get("ko", key), Localization.Get("zh-Hans", key),
+            Localization.Get("zh-Hant", key));
+
+        var openPlayer = new PluginCommand(Main, Description("CommandOpen"));
+        var stopPlayback = new PluginCommand(Main, Description("CommandStop"), [Stop]);
+        // A conflicting alias belongs to another plugin and must never be offered for copying.
+        return legacyRegistered
+            ? new StandardPluginCommands(openPlayer, stopPlayback,
+                new PluginCommand(Legacy, Description("LegacyCommandOpen")),
+                new PluginCommand(Legacy, Description("LegacyCommandStop"), [Stop]))
+            : new StandardPluginCommands(openPlayer, stopPlayback);
+    }
+
     private void Handle(string command, string args)
     {
-        if (args.Trim().Equals("stop", StringComparison.OrdinalIgnoreCase)) stop();
+        if (args.Trim().Equals(Stop, StringComparison.OrdinalIgnoreCase)) stop();
         else open();
     }
 

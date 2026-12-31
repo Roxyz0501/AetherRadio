@@ -1,5 +1,13 @@
 # Validation — 2026-10-12
 
+## 1.2.3.0 — command reference and plugin listing
+
+- Clean locked Release build for Dalamud API 15, zero warnings and errors. Passed 267 managed checks, 307 including installed game data (2,179 tracks), and 182 isolated ImGui checks. The three standard UI sources match the canonical files byte for byte. The source listing and distribution template match the packaged manifest in both languages.
+- In a 1440 × 900 headless ImGui context, selected all seven languages with the actual language combo and inspected labels, rendered descriptions, glyph coverage, stable tab IDs and positions. The command table has one root column, one subcommand column, a description and a copy button. There are no external plugin dependencies, so Information stays hidden.
+- Clicked all four rows in seven languages and both remaining rows when another plugin owned the legacy alias. All 30 strings matched exactly via an in-process clipboard callback. No command invocation, playback change or configuration write resulted from a copy. The handlers were also exercised separately with empty input, stop and padded uppercase STOP.
+- Navigation and language changes caused zero additional catalogue reads after 11 initial sheet requests and 2,181 file checks. The UI fixture committed three times including initialization, the 60-second boundary and disposal (1,348 logical bytes). The drag/flush fixture wrote 1,841 logical bytes across three commits and made zero idle or post-disposal writes.
+- No live game or system clipboard was used. In-game appearance and the host clipboard integration remain unverified.
+
 ## 1.2.2.0 — library and playback overhead (2026-12-12)
 
 Compared the verified 1.2.1.0 release DLL to 1.2.2.0 with the same Release Tests.Ui harness, .NET 10.0.12 x64, tiered compilation disabled, Japanese installed catalogue (2,179 tracks), isolated 1440×900 ImGui. Run Tests.Ui with the sqpack and output directories followed by --measure. For a two-version comparison compile the harness against the older DLL. Run order old/new/new/old/old/new. Numbers below are medians of three process medians, each using five batches after 32 warmup operations. Each frame batch contained 512 frames (2,048 hidden). The known-title mock playback cursor advanced by 1/60 s per frame. Library and playlist measurements include the mini player. Search batches used 64 refreshes rotating eight queries including whitespace, localized genre, ID, mixed content, misses and clearing. Time uses Stopwatch and allocations use GC.GetAllocatedBytesForCurrentThread. These are managed UI allocations and elapsed times, not game FPS, native memory or device latency.

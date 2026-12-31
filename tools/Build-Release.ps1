@@ -2,11 +2,14 @@ param([string]$DalamudLibPath = "$env:APPDATA/XIVLauncher/addon/Hooks/dev/")
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $project = Join-Path $root 'AetherRadio/AetherRadio.csproj'
-$canonicalTabs = Join-Path $root '../templates/Dalamud/StandardPluginTabs.cs'
-if (Test-Path -LiteralPath $canonicalTabs) {
-    $canonical = (Get-Content -LiteralPath $canonicalTabs -Raw).Replace("`r`n", "`n")
-    $pluginTabs = (Get-Content -LiteralPath (Join-Path $root 'AetherRadio/CommonUi/StandardPluginTabs.cs') -Raw).Replace("`r`n", "`n")
-    if ($canonical -cne $pluginTabs) { throw 'Shared tab implementation differs from the canonical template' }
+foreach ($name in @('StandardPluginCommands.cs', 'StandardPluginTabs.cs', 'StandardPluginInfo.cs')) {
+    $canonical = Join-Path $root "../templates/Dalamud/$name"
+    if (Test-Path -LiteralPath $canonical) {
+        $local = Join-Path $root "AetherRadio/CommonUi/$name"
+        if ((Get-FileHash -LiteralPath $canonical).Hash -ne (Get-FileHash -LiteralPath $local).Hash) {
+            throw "Shared implementation differs from the canonical template: $name"
+        }
+    }
 }
 $sdk = (Resolve-Path -LiteralPath $DalamudLibPath).Path + [IO.Path]::DirectorySeparatorChar
 dotnet restore $project --locked-mode "-p:DalamudLibPath=$sdk"
@@ -42,6 +45,14 @@ try {
     $reader = [IO.StreamReader]::new($entry.Open())
     try { $packed = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
     if ($packed.IconUrl -ne $manifest.IconUrl -or $packed.RepoUrl -ne $manifest.RepoUrl) { throw 'Packaged manifest URL mismatch' }
+    $source = Get-Content -LiteralPath (Join-Path $root 'AetherRadio/AetherRadio.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $listing = Get-Content -LiteralPath (Join-Path $root 'release/repository-entry.template.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($key in @('InternalName', 'Punchline', 'Description', 'RepoUrl', 'IconUrl')) {
+        if (!$source.$key -or $source.$key -cne $listing.$key -or $source.$key -cne $packed.$key) {
+            throw "Source, listing or ZIP mismatch: $key"
+        }
+    }
+    if ($listing.AssemblyVersion -cne $packed.AssemblyVersion) { throw 'Listing version mismatch' }
     foreach ($dependency in @('NAudio.Core.dll','NAudio.WinMM.dll','NVorbis.dll','licenses/NAudio-MIT.txt','licenses/NVorbis-MIT.txt')) { if (!$zip.GetEntry($dependency)) { throw "Missing audio dependency/license: $dependency" } }
     if (!$zip.GetEntry('licenses/Orchestrion-MIT.txt')) { throw 'Missing upstream license' }
     $assemblyStream = [IO.MemoryStream]::new()

@@ -76,9 +76,9 @@ public sealed class Localization(Func<string?> language)
         "ディープダンジョン" => "DeepDungeons", "PvP" => "Pvp", "その他のコンテンツ" => "OtherDuties", _ => "Other",
     }];
 
-    public static ushort[] GlyphRanges(string code)
+    public static ushort[] GlyphRanges(string code, string additionalText = "")
     {
-        var chars = (string.Join("", Resources[code].Values) + string.Join("", Languages.Names) + "0123456789＋↑↓×…%·").Where(c => !char.IsControl(c)).Distinct().Order().ToArray();
+        var chars = (string.Join("", Resources[code].Values) + string.Join("", Languages.Names) + additionalText + "0123456789＋↑↓×…%·").Where(c => !char.IsControl(c)).Distinct().Order().ToArray();
         var result = new List<ushort>();
         foreach (var c in chars)
         {

@@ -13,6 +13,10 @@ using Lumina.Excel;
 
 unsafe partial class Program
 {
+    private static string? clipboard;
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    private static void CaptureClipboard(void* _, byte* value) => clipboard = Marshal.PtrToStringUTF8((nint)value);
+
     static void Main(string[] args)
     {
         var output = Path.GetFullPath(args[1]); Directory.CreateDirectory(output);
@@ -31,8 +35,15 @@ unsafe partial class Program
         var settingsFile = new AtomicSettingsFile<Configuration>(Path.Combine(output, "synthetic-settings-" + Guid.NewGuid().ToString("N") + ".json"), ConfigurationCodec.Decode, ConfigurationCodec.Encode);
         settingsFile.Write(ConfigurationCodec.Encode(config));
         using var persistence = new DeferredSettings<Configuration>(settingsFile, () => config, settingsFile.Load(() => new()).Baseline, false, e => throw e, () => saveTime);
-        var ui = new RadioUi(config, catalog, player, () => { saves++; persistence.MarkDirty(); }) { CatalogReady = true, LanguageChanged = () => changes++ };
+        var ui = new RadioUi(config, catalog, player, () => { saves++; persistence.MarkDirty(); }) { CatalogReady = true };
+        var manager = DispatchProxy.Create<ICommandManager, CommandStub>();
+        var stub = (CommandStub)(object)manager;
+        int opens = 0, stopsRequested = 0;
+        using (var fontCommands = new PluginCommands(manager, () => opens++, () => stopsRequested++))
+            ui.BindCommands(fontCommands);
         ImGui.CreateContext(); var io = ImGui.GetIO();
+        io.GetClipboardTextFn = null;
+        io.SetClipboardTextFn = (delegate* unmanaged[Cdecl]<void*, byte*, void>)&CaptureClipboard;
         io.IniFilename = null; io.DisplaySize = new Vector2(1440, 900); io.DeltaTime = 1f / 60;
         io.ConfigInputTrickleEventQueue = false; io.ConfigWindowsMoveFromTitleBarOnly = true;
         var fonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
@@ -40,7 +51,7 @@ unsafe partial class Program
         var pinned = new List<GCHandle>();
         foreach (var (code, file) in new[] { ("en", "segoeui.ttf"), ("de", "segoeui.ttf"), ("fr", "segoeui.ttf"), ("ko", "malgun.ttf"), ("zh-Hans", "msyh.ttc"), ("zh-Hant", "msjh.ttc"), ("ja", "meiryo.ttc") })
         {
-            var pin = GCHandle.Alloc(Localization.GlyphRanges(code), GCHandleType.Pinned); pinned.Add(pin);
+            var pin = GCHandle.Alloc(Localization.GlyphRanges(code, ui.CommandFontText(code)), GCHandleType.Pinned); pinned.Add(pin);
             var raw = new SafeFontConfig { SizePx = 16, MergeFont = font }.Raw;
             io.Fonts.AddFontFromFileTTF(Path.Combine(fonts, file), 16, raw, (ushort*)pin.AddrOfPinnedObject());
         }
@@ -48,7 +59,7 @@ unsafe partial class Program
         foreach (var pin in pinned) pin.Free();
         foreach (var code in Languages.Codes)
         {
-            var missing = (string.Join("", Localization.Resources[code].Values) + string.Join("", Languages.Names)).Where(c => !char.IsControl(c)).Distinct().Where(c => font.FindGlyphNoFallback(c) == null).ToArray();
+            var missing = (string.Join("", Localization.Resources[code].Values) + string.Join("", Languages.Names) + ui.CommandFontText(code)).Where(c => !char.IsControl(c)).Distinct().Where(c => font.FindGlyphNoFallback(c) == null).ToArray();
             Check(missing.Length == 0, $"Glyph coverage: {code}; missing={new string(missing)}");
         }
         var textures = new Dictionary<ulong, (nint, int, int)>();
@@ -76,12 +87,25 @@ unsafe partial class Program
         var standard = typeof(RadioUi).Assembly.GetType("Roxyz0501.Dalamud.CommonUi.StandardPluginTabs", true)!;
         var standardLanguages = (IReadOnlyList<(string Code, string SelfName)>)standard.GetProperty("Languages")!.GetValue(null)!;
         Check(standardLanguages.Select(l => l.Code).SequenceEqual(Languages.Codes) && standardLanguages.Select(l => l.SelfName).SequenceEqual(Languages.Names), "Canonical language order and native names match stored configuration codes");
-        void LanguageTab()
+        ImGuiTabBarPtr MainTabs()
         {
-            var text = new Localization(() => config.Language);
-            var x = 238 + ImGui.CalcTextSize(text["Library"]).X + ImGui.CalcTextSize(text["Settings"]).X + 55;
-            Click(x, 188);
+            var bars = ImGui.GetCurrentContext().TabBars.Buf;
+            for (var n = 0; n < bars.Size; n++)
+            {
+                var bar = new ImGuiTabBarPtr(bars.Data + n);
+                if (bar.Tabs.Size > 0 && TabName(bar, 0).EndsWith("###Library", StringComparison.Ordinal)) return bar;
+            }
+            throw new Exception("Main tab bar was not found");
         }
+        static string TabName(ImGuiTabBarPtr bar, int index) =>
+            Marshal.PtrToStringUTF8((nint)(bar.TabsNames.Buf.Data + bar.Tabs[index].NameOffset))!;
+        void SelectTab(int index)
+        {
+            var bar = MainTabs();
+            var tab = bar.Tabs[index];
+            Click(bar.BarRect.Min.X + tab.Offset + tab.Width / 2, (bar.BarRect.Min.Y + bar.BarRect.Max.Y) / 2);
+        }
+        void LanguageTab() => SelectTab(3);
         (Vector2 Min, Vector2 Max) BoundsForColor(Vector4 color)
         {
             var target = ImGui.ColorConvertFloat4ToU32(color);
@@ -98,77 +122,117 @@ unsafe partial class Program
         }
         void CheckTabOrder(string language)
         {
-            var bars = ImGui.GetCurrentContext().TabBars.Buf;
-            for (var n = 0; n < bars.Size; n++)
+            var bar = MainTabs();
+            var expected = new[] { "Library", "Settings", "PluginCommandReference", "LanguageSettings", "Support" };
+            var names = Enumerable.Range(0, bar.Tabs.Size).Select(i => TabName(bar, i)).ToArray();
+            Check(names.Select(s => s[(s.IndexOf("###", StringComparison.Ordinal) + 3)..]).SequenceEqual(expected)
+                && Enumerable.Range(1, 4).All(i => bar.Tabs[i].Offset >= bar.Tabs[i - 1].Offset + bar.Tabs[i - 1].Width),
+                $"Main tab order is Library, Settings, Commands, Language settings, Support: {language}");
+            Check(bar.SelectedTabId == bar.Tabs[1].ID, $"Installer settings opens Settings directly: {language}");
+        }
+        void CheckCommands(string code, bool legacy)
+        {
+            var previous = (opens, stopsRequested, saves, settingsFile.Commits, engine.Stops);
+            SelectTab(2);
+            var bar = MainTabs();
+            string[] titles = ["コマンド", "Commands", "Befehle", "Commandes", "명령어", "命令", "指令"];
+            Check(bar.SelectedTabId == bar.Tabs[2].ID && TabName(bar, 2) == titles[Array.IndexOf(Languages.Codes, code)] + "###PluginCommandReference",
+                $"Localized Commands tab opens: {code}");
+            var tables = ImGui.GetCurrentContext().Tables.Buf;
+            var table = Enumerable.Range(0, tables.Size).Select(i => tables.Data[i])
+                .Single(t => t.LastFrameActive == ImGui.GetFrameCount() && t.ColumnsCount == 4);
+            var x = table.Columns.Data[3].WorkMinX + 8;
+            // Log the rendered cells through the isolated clipboard callback, then exercise the real buttons.
+            clipboard = null;
+            ImGui.NewFrame(); ImGui.LogToClipboard(); ui.Draw(); ImGui.LogFinish(); ImGui.Render();
+            var rendered = clipboard ?? "";
+            string[] keys = ["CommandOpen", "CommandStop", "LegacyCommandOpen", "LegacyCommandStop"];
+            string[] inputs = ["/bgmplayer", "/bgmplayer stop", "/aetherradio", "/aetherradio stop"];
+            int rows = legacy ? 4 : 2;
+            Check(keys.Take(rows).All(k => rendered.Contains(Localization.Get(code, k), StringComparison.Ordinal))
+                && rendered.Contains("/aetherradio", StringComparison.Ordinal) == legacy,
+                $"Command descriptions match selected language and registered aliases: {code}, legacy={legacy}");
+            if (legacy) Render(ImGui.GetDrawData(), textures, Path.Combine(output, code + "-commands.bmp"));
+            float rowHeight = ImGui.GetTextLineHeight() + 2 * ImGui.GetStyle().CellPadding.Y;
+            for (int i = 0; i < rows; i++)
             {
-                var bar = new ImGuiTabBarPtr(bars.Data + n);
-                if (bar.Tabs.Size != 4) continue;
-                var names = Enumerable.Range(0, 4).Select(i => Marshal.PtrToStringUTF8((nint)(bar.TabsNames.Buf.Data + bar.Tabs[i].NameOffset))!).ToArray();
-                if (!names[0].EndsWith("###Library", StringComparison.Ordinal)) continue;
-                var expected = new[] { "Library", "Settings", "LanguageSettings", "Support" };
-                Check(names.Select(s => s[(s.IndexOf("###", StringComparison.Ordinal) + 3)..]).SequenceEqual(expected)
-                    && Enumerable.Range(1, 3).All(i => bar.Tabs[i].Offset >= bar.Tabs[i - 1].Offset + bar.Tabs[i - 1].Width),
-                    $"Main tab order is Library, Settings, Language settings, Support: {language}");
-                Check(bar.SelectedTabId == bar.Tabs[1].ID, $"Installer settings opens Settings directly: {language}");
-                return;
+                clipboard = null;
+                Click(x, table.OuterRect.Min.Y + (i + 1.5f) * rowHeight);
+                Check(clipboard == inputs[i], $"Copied exact command for {code}: {inputs[i]} (got {clipboard})");
             }
-            throw new Exception("Main tab bar was not found");
+            Check(previous == (opens, stopsRequested, saves, settingsFile.Commits, engine.Stops),
+                $"Copying did not execute a command, stop playback or change settings: {code}");
         }
-        foreach (var code in Languages.Codes)
+        // Simulate an alias owned by another plugin. Its command must remain untouched.
+        stub.Handlers.Add(PluginCommands.Legacy, new CommandInfo((_, _) => { }));
+        using (var conflict = new PluginCommands(manager, () => opens++, () => stopsRequested++))
         {
-            config.Language = code; ui.OpenSettings(); for (var i = 0; i < 3; i++) Frame();
-            CheckTabOrder(code);
-            Render(ImGui.GetDrawData(), textures, Path.Combine(output, code + "-settings.bmp"));
-            search.SetValue(ui, "水車"); newList.SetValue(ui, "私の 음악");
-            // Main window tab positions derive from the current font metrics.
-            Click(250, 188); Frame();
-            Check(search.GetValue(ui)?.ToString() == "水車" && newList.GetValue(ui)?.ToString() == "私の 음악", $"Input survives language/tab switching: {code}");
-            Render(ImGui.GetDrawData(), textures, Path.Combine(output, code + "-library.bmp"));
-            var toggleChanges = saves; var toggleWrites = settingsFile.Commits;
-            Click(475, 721);
-            Check(!config.ShowMini && saves == toggleChanges + 1 && settingsFile.Commits == toggleWrites, $"Main mini toggle hides immediately without disk writes: {code}");
-            Click(475, 721);
-            Check(config.ShowMini && saves == toggleChanges + 2 && settingsFile.Commits == toggleWrites, $"Main mini toggle shows immediately without disk writes: {code}");
+            ui.BindCommands(conflict);
+            ui.OpenSettings(); for (int i = 0; i < 3; i++) Frame();
+            CheckCommands("ja", false);
+        }
+        Check(stub.Handlers.Count == 1 && stub.Handlers.Remove(PluginCommands.Legacy), "Foreign alias survives command disposal");
+        using (var binding = new PluginCommands(manager, () => opens++, () => stopsRequested++, new Localization(() => config.Language)))
+        {
+            ui.BindCommands(binding);
+            ui.LanguageChanged += () => changes++;
+            foreach (string root in new[] { PluginCommands.Main, PluginCommands.Legacy })
+            {
+                var handler = stub.Handlers[root].Handler;
+                handler(root, ""); handler(root, "stop"); handler(root, " STOP ");
+                Check(opens == 1 && stopsRequested == 2, $"Registered root and stop handler: {root}");
+                opens = stopsRequested = 0;
+            }
+            foreach (var code in Languages.Codes)
+            {
+                config.Language = code; ui.OpenSettings(); for (var i = 0; i < 3; i++) Frame();
+                CheckTabOrder(code);
+                Render(ImGui.GetDrawData(), textures, Path.Combine(output, code + "-settings.bmp"));
+                search.SetValue(ui, "水車"); newList.SetValue(ui, "私の 음악");
+                // Main window tab positions derive from the current font metrics.
+                Click(250, 188); Frame();
+                Check(search.GetValue(ui)?.ToString() == "水車" && newList.GetValue(ui)?.ToString() == "私の 음악", $"Input survives language/tab switching: {code}");
+                Render(ImGui.GetDrawData(), textures, Path.Combine(output, code + "-library.bmp"));
+                var toggleChanges = saves; var toggleWrites = settingsFile.Commits;
+                Click(475, 721);
+                Check(!config.ShowMini && saves == toggleChanges + 1 && settingsFile.Commits == toggleWrites, $"Main mini toggle hides immediately without disk writes: {code}");
+                Click(475, 721);
+                Check(config.ShowMini && saves == toggleChanges + 2 && settingsFile.Commits == toggleWrites, $"Main mini toggle shows immediately without disk writes: {code}");
 
+                LanguageTab();
+                Render(ImGui.GetDrawData(), textures, Path.Combine(output, code + "-language.bmp"));
+                // Locate the actual gold tab geometry; translated label widths vary.
+                var tab = BoundsForColor(new Vector4(0.55f, 0.34f, 0.05f, 1));
+                Click((tab.Min.X + tab.Max.X) / 2, (tab.Min.Y + tab.Max.Y) / 2);
+                io.AddMousePosEvent(200, 100); Frame();
+                var button = BoundsForColor(new Vector4(0.78f, 0.39f, 0.05f, 1));
+                Console.WriteLine($"SUPPORT: {code}; min={button.Min}; max={button.Max}");
+                Check(button.Min.Y > 200 && button.Max.X - button.Min.X >= 298.9f && Math.Abs(button.Max.Y - button.Min.Y - 46) <= 1.1f,
+                    $"Support tab opens with canonical button dimensions: {code}");
+                Render(ImGui.GetDrawData(), textures, Path.Combine(output, code + "-support.bmp"));
+            }
+            config.Language = "ja"; ui.OpenSettings(); for (var i = 0; i < 3; i++) Frame();
             LanguageTab();
-            Render(ImGui.GetDrawData(), textures, Path.Combine(output, code + "-language.bmp"));
-            // Locate the actual gold tab geometry; translated label widths vary.
-            var tab = BoundsForColor(new Vector4(0.55f, 0.34f, 0.05f, 1));
-            Click((tab.Min.X + tab.Max.X) / 2, (tab.Min.Y + tab.Max.Y) / 2);
-            io.AddMousePosEvent(200, 100); Frame();
-            var button = BoundsForColor(new Vector4(0.78f, 0.39f, 0.05f, 1));
-            Console.WriteLine($"SUPPORT: {code}; min={button.Min}; max={button.Max}");
-            Check(button.Min.Y > 200 && button.Max.X - button.Min.X >= 298.9f && Math.Abs(button.Max.Y - button.Min.Y - 46) <= 1.1f,
-                $"Support tab opens with canonical button dimensions: {code}");
-            Render(ImGui.GetDrawData(), textures, Path.Combine(output, code + "-support.bmp"));
-        }
-        config.Language = "ja"; ui.OpenSettings(); for (var i = 0; i < 3; i++) Frame();
-        LanguageTab();
-        // Exercise the real combo rather than just setting the language property.
-        var before = saves;
-        for (var i = 1; i <= 7; i++)
-        {
-            Click(420, 218);
-            Render(ImGui.GetDrawData(), textures, Path.Combine(output, "language-dropdown.bmp"));
-            Click(275, 254 + 25 * (i % 7));
-            Check(config.Language == Languages.Codes[i % 7] && saves == before + i && changes == i, $"Language combo switches and marks settings dirty: {Languages.Codes[i % 7]}");
-            Check(search.GetValue(ui)?.ToString() == "水車" && newList.GetValue(ui)?.ToString() == "私の 음악", "Pending input retained after combo change");
-        }
-        Click(420, 218); Click(275, 254);
-        Check(saves == before + 7 && changes == 7, "Reselecting the saved language does not mark configuration dirty");
-        for (var i = 0; i < 120; i++) Frame();
-        Check(saves == before + 7, "Unchanged language frames do not mark configuration dirty");
-        Check((data.SheetReads, data.FileChecks) == initialReads, "Tab navigation and language changes perform zero catalogue reads");
-        Console.WriteLine($"DATA: initial sheet requests={initialReads.SheetReads}; file checks={initialReads.FileChecks}; subsequent reads=0; unchanged dirty notifications=0");
-        Render(ImGui.GetDrawData(), textures, Path.Combine(output, "language-changed.bmp"));
-        var manager = DispatchProxy.Create<ICommandManager, CommandStub>();
-        var stub = (CommandStub)(object)manager;
-        using (var binding = new PluginCommands(manager, ui.Open, player.Stop, new Localization(() => config.Language)))
-        {
-            config.Language = "de"; binding.RefreshLanguage();
-            Check(stub.Handlers[PluginCommands.Main].HelpMessage == Localization.Get("de", "CommandHelp"), "Command help follows selected language");
-            config.Language = "ko"; binding.RefreshLanguage();
-            Check(stub.Handlers[PluginCommands.Main].HelpMessage == Localization.Get("ko", "CommandHelp"), "Command help can switch repeatedly");
+            // Exercise the real combo rather than just setting the language property.
+            var before = saves;
+            for (var i = 1; i <= 7; i++)
+            {
+                Click(420, 218);
+                Render(ImGui.GetDrawData(), textures, Path.Combine(output, "language-dropdown.bmp"));
+                Click(275, 254 + 25 * (i % 7));
+                Check(config.Language == Languages.Codes[i % 7] && saves == before + i && changes == i, $"Language combo switches and marks settings dirty: {Languages.Codes[i % 7]}");
+                Check(search.GetValue(ui)?.ToString() == "水車" && newList.GetValue(ui)?.ToString() == "私の 음악", "Pending input retained after combo change");
+                Check(stub.Handlers[PluginCommands.Main].HelpMessage == Localization.Get(config.Language!, "CommandHelp"), "Command help follows selected language");
+                CheckCommands(config.Language!, true);
+                LanguageTab();
+            }
+            Click(420, 218); Click(275, 254);
+            Check(saves == before + 7 && changes == 7, "Reselecting the saved language does not mark configuration dirty");
+            for (var i = 0; i < 120; i++) Frame();
+            Check(saves == before + 7, "Unchanged language frames do not mark configuration dirty");
+            Check((data.SheetReads, data.FileChecks) == initialReads, "Tab navigation and language changes perform zero catalogue reads");
+            Console.WriteLine($"DATA: initial sheet requests={initialReads.SheetReads}; file checks={initialReads.FileChecks}; subsequent reads=0; unchanged dirty notifications=0");
+            Render(ImGui.GetDrawData(), textures, Path.Combine(output, "language-changed.bmp"));
         }
         Check(stub.Handlers.Count == 0, "Localized command handlers are cleaned up");
         // Exercise the new catalogue views without native audio hooks.

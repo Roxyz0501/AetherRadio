@@ -27,7 +27,8 @@ FFXIVのBGMを選んで再生するDalamudプラグインです。作者: **Roxy
 - 任意の「支援」タブ。支援による機能制限はありません。
 
 旧称はAether Radioです。既存のインストールを更新するとBGMPlayerになり、マイリストや設定は引き継がれます。
-旧コマンド `/aetherradio` も互換用に使用できます。
+「コマンド」タブでは、各行の右端にあるコピーアイコンで入力内容をコピーできます。コピーしてもコマンドは実行されません。
+旧コマンド `/aetherradio` と `/aetherradio stop` は、ほかのプラグインと競合せず登録できたときだけ表示されます。
 
 ## インストール
 
@@ -137,9 +138,9 @@ German, French, Korean, Simplified Chinese and Traditional Chinese. The first la
 then the public Dalamud UI language, then English. Your saved choice is never replaced by later detection.
 Official game names keep the game-data language; supplementary song titles can remain Japanese.
 
-言語設定と支援タブはRoxyz0501の共通実装 `AetherRadio/CommonUi/StandardPluginTabs.cs` を使用しています。
+コマンド・言語設定・支援タブはRoxyz0501の共通実装 `AetherRadio/CommonUi/StandardPluginTabs.cs` を使用しています。
 BGMPlayerのプレイヤー部分は従来の外観を維持しています。
-メインタブは「ライブラリ → 設定 → 言語設定 → 支援」の順です。
+メインタブは「ライブラリ → 設定 → コマンド → 言語設定 → 支援」の順です。
 
 ## 収録範囲・検証状況
 

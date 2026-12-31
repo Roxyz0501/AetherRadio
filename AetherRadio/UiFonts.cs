@@ -14,7 +14,7 @@ public sealed class UiFonts : IDisposable
     private bool missingGlyphs;
     public bool Failed => missingGlyphs || font.LoadException != null;
 
-    public UiFonts(IUiBuilder builder, IPluginLog log)
+    public UiFonts(IUiBuilder builder, IPluginLog log, Func<string, string> commandFontText)
     {
         atlas = builder.CreateFontAtlas(FontAtlasAutoRebuildMode.OnNewFrame);
         font = atlas.NewDelegateFontHandle(step => step.OnPreBuild(tk =>
@@ -28,20 +28,21 @@ public sealed class UiFonts : IDisposable
                     {
                         SizePx = builder.FontDefaultSizePx,
                         MergeFont = tk.Font,
-                        GlyphRanges = Localization.GlyphRanges(code),
+                        GlyphRanges = Localization.GlyphRanges(code, commandFontText(code)),
                     });
                 }
                 catch (Exception e) { log.Warning(e, "Optional UI font unavailable for {Language}", code); }
             }
         }).OnPostBuild(tk =>
         {
-            missingGlyphs = HasMissingGlyphs(tk);
+            missingGlyphs = HasMissingGlyphs(tk, commandFontText);
             if (missingGlyphs) log.Warning("BGMPlayer UI font is missing glyphs. Check Windows optional language fonts.");
         }));
     }
 
-    private static unsafe bool HasMissingGlyphs(IFontAtlasBuildToolkitPostBuild toolkit) =>
+    private static unsafe bool HasMissingGlyphs(IFontAtlasBuildToolkitPostBuild toolkit, Func<string, string> commandFontText) =>
         Localization.Resources.Values.SelectMany(r => r.Values).Append(string.Join("", Languages.Names))
+            .Concat(Languages.Codes.Select(commandFontText))
             .SelectMany(s => s).Where(c => !char.IsControl(c)).Distinct()
             .Any(c => toolkit.Font.FindGlyphNoFallback(c) == null);
 

@@ -57,9 +57,12 @@ public sealed class Plugin : IDalamudPlugin
         ui.RetrySave = settings.Retry;
         try { this.commands = new PluginCommands(commands, OpenMain, StopPlayback, text); }
         catch { try { settings.Dispose(); } finally { player.Dispose(); } throw; }
-        try { fonts = new UiFonts(pi.UiBuilder, log); }
+        try
+        {
+            ui.BindCommands(this.commands);
+            fonts = new UiFonts(pi.UiBuilder, log, ui.CommandFontText);
+        }
         catch { try { settings.Dispose(); } finally { this.commands.Dispose(); player.Dispose(); } throw; }
-        ui.LanguageChanged = this.commands.RefreshLanguage;
         ui.FontFailed = () => fonts.Failed;
         catalogTask = Task.Run(() => catalog.Load(catalogCancellation.Token));
         pi.UiBuilder.Draw += Draw;
