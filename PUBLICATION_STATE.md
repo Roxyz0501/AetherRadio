@@ -1,10 +1,17 @@
 # BGMPlayer publication state
 
-Updated: 2026-12-12 (JST).
+Updated: 2027-01-01 (JST).
 Classification: new standalone plugin, explicitly selected by the user.
 Author: Roxyz0501.
 
 
+
+## 2027-01-01 — BGMPlayer 1.2.3.0 command reference and bilingual listing
+
+- [Release](https://github.com/Roxyz0501/AetherRadio/releases/tag/v1.2.3.0) and [ZIP](https://github.com/Roxyz0501/AetherRadio/releases/download/v1.2.3.0/AetherRadio-1.2.3.0.zip). [Source](https://github.com/Roxyz0501/AetherRadio/commit/21768ca43ac7d1d67a4f266d0dac3bbdb00f59d1) and [shared index](https://github.com/Roxyz0501/DalamudPluginRepo/commit/e8ecbf8c85e9d99e53b3ee8f00a7c268ee3a5e53). Public prerelease, Dalamud API 15. Only AetherRadio changed in the shared index. All 24 other entries were preserved.
+- The Commands tab follows Settings and precedes Language settings and Support. It lists `/bgmplayer` and `/bgmplayer stop`, plus their `/aetherradio` equivalents when registered. Information remains hidden because there are no external plugin dependencies. All three shared sources match the templates byte for byte.
+- [Validation](https://github.com/Roxyz0501/AetherRadio/blob/v1.2.3.0/VALIDATION.md). Clean Release build with zero warnings or errors. Passed 267 managed checks, 307 including installed game data, and 182 isolated UI checks with 30 exact copy results across seven languages and an alias conflict. No live game or operating system clipboard test.
+- The public repository, icon (image/png), ZIP and checksum returned HTTP 200. The ZIP contains 15 files and 1,563,959 bytes. SHA-256 B11427BB8BD49B82393AFD9B60032763852C154B3DA7BA5D85BE9DF05C0B0DA6 matches GitHub and the anonymous download. The version, bilingual Punchline and Description match in the source, public ZIP and shared index. Install, update and testing links point to the same ZIP.
 
 ## 2026-12-12 — BGMPlayer 1.2.2.0
 
